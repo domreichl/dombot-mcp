@@ -1,7 +1,7 @@
 [project]
 name = "dombot-mcp"
 version = "0.1.0"
-description = "Minimal remote MCP server for the Dombot Index, a public LLM leaderboard"
+description = "Minimal remote MCP server for a public LLM leaderboard, AI trends briefs and podcast scripts"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

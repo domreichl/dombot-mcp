@@ -1,9 +1,16 @@
 # dombot-mcp
 
-A minimal remote MCP server with two read-only tools over the Dombot Index, the public LLM leaderboard at https://ai.dominicreichl.com/models/. Built with [FastMCP](https://gofastmcp.com), works in the Claude mobile app.
+A minimal remote MCP server with four read-only tools for the public data of https://ai.dominicreichl.com. Built with [FastMCP](https://gofastmcp.com), works in the Claude mobile app.
+
+The Dombot Index, an [LLM leaderboard](https://ai.dominicreichl.com/models/):
 
 - `get_model_picks`: today's frontier, default and cheap pick
 - `list_models`: the top 15, optionally up to a cost per task
+
+The weekly [Agentic AI Trends](https://ai.dominicreichl.com/trends/) briefs and the scripts of the podcast [This Week in Agentic AI](https://ai.dominicreichl.com/podcast/):
+
+- `search_trends`: find a topic, or list the newest briefs and episodes
+- `get_section`: one podcast story or brief entry in full, with its sources
 
 It has no sign-in, because all its data is already public.
 

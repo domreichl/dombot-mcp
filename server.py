@@ -1,10 +1,14 @@
-"""Minimal MCP server: answers questions about the Dombot Index, a public LLM leaderboard.
+"""Minimal MCP server for the public data of https://ai.dominicreichl.com.
 
-It only reads https://ai.dominicreichl.com/models/leaderboard.json, which is already public.
+It answers questions about the Dombot Index (an LLM leaderboard), the weekly Agentic AI Trends
+briefs and the scripts of the podcast This Week in Agentic AI. It only reads two public JSON files.
 """
 
+import math
+import re
 import time
-from typing import Annotated, Any
+from datetime import date
+from typing import Annotated, Any, Literal
 
 import httpx
 import uvicorn
@@ -12,17 +16,23 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, Field
 
-SOURCE = "https://ai.dominicreichl.com/models/leaderboard.json"
+LEADERBOARD_URL = "https://ai.dominicreichl.com/models/leaderboard.json"
+SECTIONS_URL = "https://ai.dominicreichl.com/trends/search.json"
 CACHE_SECONDS = 600
 READ_ONLY = {"readOnlyHint": True, "openWorldHint": False}
 
 mcp = FastMCP(
     "dombot-mcp",
     instructions=(
-        "The Dombot Index: a daily ranking of large language models (LLMs) with recommended "
-        "picks, from https://ai.dominicreichl.com/models/. Use these tools whenever the user "
-        "mentions the Dombot Index, Dombot, or model picks, and when they ask which LLM to use. "
-        "Always mention the as_of date. Costs are US dollars per benchmark task."
+        "Public data from https://ai.dominicreichl.com by Dominic Reichl.\n"
+        "1. The Dombot Index: a daily ranking of large language models (LLMs) with recommended "
+        "picks. Use get_model_picks and list_models whenever the user mentions the Dombot Index, "
+        "Dombot, or model picks, and when they ask which LLM to use. Always mention the as_of "
+        "date. Costs are US dollars per benchmark task.\n"
+        "2. The weekly Agentic AI Trends brief and its podcast, This Week in Agentic AI. Use "
+        "search_trends and get_section when the user mentions the brief, the podcast, an episode "
+        "or something they heard in it, and for news about AI agents. Give the date of what you "
+        "quote and link its sources."
     ),
 )
 
@@ -49,22 +59,75 @@ class Ranking(BaseModel):
     models: list[Model]
 
 
-_cache: tuple[float, dict[str, Any]] | None = None
+class Hit(BaseModel):
+    id: str = Field(description="Pass this to get_section to read the whole section")
+    type: Literal["brief", "podcast"]
+    date: str
+    language: str
+    title: str
+    episode: str | None = Field(default=None, description="Podcast only: number and title")
+    snippet: str
+    url: str
 
 
-async def load_board() -> dict[str, Any]:
-    global _cache
-    if _cache and time.monotonic() - _cache[0] < CACHE_SECONDS:
-        return _cache[1]
+class Hits(BaseModel):
+    newest: str = Field(description="Date of the newest brief or episode")
+    total: int = Field(description="Sections with at least one of the words")
+    hits: list[Hit]
+
+
+class Source(BaseModel):
+    title: str = ""
+    url: str
+    evidence: str | None = Field(default=None, description="Kind of source, such as vendor")
+    detail: str | None = None
+
+
+class Entry(BaseModel):
+    id: str
+    title: str
+
+
+class Section(BaseModel):
+    id: str
+    type: Literal["brief", "podcast"]
+    date: str
+    language: str
+    title: str
+    episode: str | None = None
+    correction: str | None = Field(
+        default=None, description="A mistake in this episode. Tell the user if it matters here."
+    )
+    text: str
+    contents: list[Entry] = Field(default=[], description="Overviews only: all sections")
+    sources: list[Source] = []
+    url: str
+    start_seconds: int | None = Field(default=None, description="Where it starts in the audio")
+    listen_url: str | None = Field(default=None, description="Audio link that starts there")
+
+
+class SectionWithBrief(Section):
+    brief: Section | None = Field(
+        default=None,
+        description="Podcast only: the brief entry behind the story, with details and sources",
+    )
+
+
+_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+async def load(url: str) -> dict[str, Any]:
+    if url in _cache and time.monotonic() - _cache[url][0] < CACHE_SECONDS:
+        return _cache[url][1]
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.get(SOURCE)
+            response = await client.get(url)
             response.raise_for_status()
-            board = response.json()
+            data = response.json()
     except (httpx.HTTPError, ValueError) as error:
-        raise ToolError("The leaderboard cannot be reached right now. Try again later.") from error
-    _cache = (time.monotonic(), board)
-    return board
+        raise ToolError("The data cannot be reached right now. Try again later.") from error
+    _cache[url] = (time.monotonic(), data)
+    return data
 
 
 def to_model(row: dict[str, Any] | None) -> Model | None:
@@ -87,7 +150,7 @@ async def get_model_picks() -> Picks:
     Use this when the user asks for the Dombot Index, Dombot picks or model picks, or which LLM
     to use.
     """
-    board = await load_board()
+    board = await load(LEADERBOARD_URL)
     picks = board["picks"]
     return Picks(
         as_of=board["as_of"],
@@ -109,7 +172,7 @@ async def list_models(
     Only the top 15 are searched: an empty list means none of them fits the budget, not that no
     cheaper model exists. Say so, and point to https://ai.dominicreichl.com/models/.
     """
-    board = await load_board()
+    board = await load(LEADERBOARD_URL)
     models = [model for row in board["models"] if (model := to_model(row))]
     if max_cost_per_task_usd is not None:
         models = [
@@ -119,6 +182,121 @@ async def list_models(
             and model.cost_per_task_usd <= max_cost_per_task_usd
         ]
     return Ranking(as_of=board["as_of"], models=models)
+
+
+TITLE_WEIGHT = 4
+
+
+def words(text: str) -> list[str]:
+    """Lower-case words without a plural s, so that "guardrails" also finds "guardrail"."""
+    return [
+        word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+        for word in re.findall(r"\w+", text.casefold())
+    ]
+
+
+# Words that say nothing about the topic, in the two languages of the podcast.
+STOPWORDS = frozenset(
+    words(
+        "a about an and are as at be by can did do does for from how i in is it its me of on or "
+        "said say tell that the their there this to was were what when which who why will with "
+        "auf aus das dem den der des die ein eine einen für im ist mit oder sie sind über und von "
+        "war was wie wird zu zum zur"
+    )
+)
+
+
+def rank(sections: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
+    """Sections with at least one query word, best first (BM25, with extra weight on titles)."""
+    terms = {term for term in words(query) if term not in STOPWORDS}
+    if not terms:
+        return []
+    texts = [
+        words(section["title"]) * TITLE_WEIGHT
+        + words(section.get("episode", ""))
+        + words(section["text"])
+        for section in sections
+    ]
+    average = sum(map(len, texts)) / max(len(texts), 1)
+    counts = [{term: text.count(term) for term in terms} for text in texts]
+    scores = [0.0] * len(sections)
+    for term in terms:
+        found = sum(1 for count in counts if count[term])
+        rarity = math.log(1 + (len(sections) - found + 0.5) / (found + 0.5))
+        for i, count in enumerate(counts):
+            length = 0.25 + 0.75 * len(texts[i]) / average
+            scores[i] += rarity * count[term] * 2.2 / (count[term] + 1.2 * length)
+    order = sorted(range(len(sections)), key=lambda i: -scores[i])
+    return [sections[i] for i in order if scores[i] > 0]
+
+
+def snippet(text: str, query: str, size: int = 240) -> str:
+    """The part of the text that has the most query words."""
+    terms = {term for term in words(query) if term not in STOPWORDS}
+    text = " ".join(text.split())
+    starts = [0, *(match.end() for match in re.finditer(r"[.?!:] ", text))]
+    best = max(starts, key=lambda start: len(terms & set(words(text[start : start + size]))))
+    part = text[best : best + size]
+    return ("…" if best else "") + part + ("…" if best + size < len(text) else "")
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def search_trends(
+    query: Annotated[
+        str, Field(description="A few keywords. Leave empty to list the newest.", max_length=200)
+    ] = "",
+    type: Annotated[
+        Literal["brief", "podcast"] | None, Field(description="Leave out to search both")
+    ] = None,
+    since: Annotated[date | None, Field(description="First date, YYYY-MM-DD")] = None,
+    until: Annotated[date | None, Field(description="Last date, YYYY-MM-DD")] = None,
+    limit: Annotated[int, Field(ge=1, le=20)] = 8,
+) -> Hits:
+    """Search the weekly Agentic AI Trends briefs and the podcast This Week in Agentic AI.
+
+    Without a query it lists the newest briefs and episodes: use that for "the latest episode".
+    The hits are only snippets, so read the best ones with get_section before you answer. It
+    matches words, not meaning: if nothing fits, try other words. German episodes are in German.
+    """
+    data = await load(SECTIONS_URL)
+    sections = [
+        section
+        for section in data["sections"]
+        if (type is None or section["type"] == type)
+        and (since is None or section["date"] >= since.isoformat())
+        and (until is None or section["date"] <= until.isoformat())
+    ]
+    if query.strip():
+        found = rank(sections, query)
+    else:
+        found = [section for section in sections if section["id"].endswith("/overview")]
+    return Hits(
+        newest=data["as_of"],
+        total=len(found),
+        hits=[
+            Hit.model_validate({**section, "snippet": snippet(section["text"], query)})
+            for section in found[:limit]
+        ],
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def get_section(
+    id: Annotated[str, Field(description="An id from search_trends or from an overview")],
+) -> SectionWithBrief:
+    """Read one section of an Agentic AI Trends brief or a This Week in Agentic AI episode.
+
+    Use this when the user wants to know more about a podcast story or a trend. A podcast story
+    comes with its script, its start time and the brief entry it was made from, which has more
+    detail and the sources. An id that ends in /overview gives a summary and lists all sections.
+    """
+    sections = {section["id"]: section for section in (await load(SECTIONS_URL))["sections"]}
+    section = sections.get(id.strip())
+    if section is None:
+        raise ToolError("There is no section with this id. Get a valid one from search_trends.")
+    return SectionWithBrief.model_validate(
+        {**section, "brief": sections.get(section.get("related", ""))}
+    )
 
 
 # Entry point for Vercel. FastMCP's hostname check protects private local servers. This one is
