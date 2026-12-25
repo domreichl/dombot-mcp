@@ -1,0 +1,24 @@
+[project]
+name = "dombot-mcp"
+version = "0.1.0"
+description = "Minimal remote MCP server for the Dombot Index, a public LLM leaderboard"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "fastmcp>=4.2.11,<5",
+    "httpx>=0.29.0",
+    "uvicorn>=0.58.0",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
+]
