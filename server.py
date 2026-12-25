@@ -106,6 +106,8 @@ async def list_models(
 
     Use this to see the Dombot Index leaderboard, to compare models or to find
     the best one within a budget. Models with unknown cost are left out when a maximum is given.
+    Only the top 15 are searched: an empty list means none of them fits the budget, not that no
+    cheaper model exists. Say so, and point to https://ai.dominicreichl.com/models/.
     """
     board = await load_board()
     models = [model for row in board["models"] if (model := to_model(row))]
