@@ -9,14 +9,55 @@ from fastmcp.exceptions import ToolError
 import server
 
 
-def row(rank: int, cost: float | None) -> dict:
-    return {"rank": rank, "name": f"Model {rank}", "index": 90.0 - rank, "cost_per_task": cost}
+def row(rank: int, cost: float | None, **extra: object) -> dict:
+    return {
+        "rank": rank,
+        "name": f"Model {rank}",
+        "index": 90.0 - rank,
+        "cost_per_task": cost,
+        **extra,
+    }
+
+
+def metric(label: str, weight: float, active: bool = True) -> dict:
+    return {"label": label, "bucket": "Agents", "weight": weight, "active": active}
+
+
+TESTED = {
+    "name": "Claude Opus 5.6",
+    "index": 80.0,
+    "band": [80.0, 80.0],
+    "lab": "anthropic",
+    "price": [4.0, 20.0],
+    "metrics": {"small": 50.0, "large": 90.0, "old": 1.0},
+    "z": {"small": -0.8, "large": 1.333333, "old": 4.0},
+}
+UNTESTED = {
+    "name": "Claude Opus 5.5",
+    "index": 73.0,
+    "band": [73.0, 76.0],
+    "provisional": True,
+    "lab": "anthropic",
+    "price": None,
+    "metrics": {"small": 60.0, "large": None},
+    "z": {"small": 0.4},
+}
 
 
 BOARD = {
     "as_of": "2026-01-01",
     "picks_rules": "rules",
-    "picks": {"frontier": row(1, 9.0), "default": row(2, 3.0), "cheap": None},
+    "picks": {
+        "frontier": row(1, 9.0),
+        "frontier_alt": row(2, 3.0),
+        "default": row(2, 3.0),
+        "cheap": None,
+    },
+    "metrics": {
+        "small": metric("Small", 0.25),
+        "large": metric("Large", 0.75),
+        "old": metric("Old", 0.0, active=False),
+    },
     "models": [row(1, 9.0), row(2, 3.0), row(3, None)],
 }
 
@@ -87,7 +128,9 @@ def data(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_picks_allow_a_missing_pick():
     picks = call("get_model_picks")
     assert picks["frontier"]["name"] == "Model 1"
+    assert picks["frontier_runner_up"]["name"] == "Model 2"
     assert picks["cheap"] is None
+    assert picks["cheap_runner_up"] is None
 
 
 @pytest.mark.usefixtures("data")
@@ -97,6 +140,45 @@ def test_budget_leaves_out_expensive_and_unknown_costs():
     assert [model["name"] for model in cheap] == ["Model 2"]
 
 
+@pytest.fixture
+def details(monkeypatch: pytest.MonkeyPatch) -> None:
+    board = {**BOARD, "models": [row(1, 9.0, **TESTED), row(2, None, **UNTESTED)]}
+    monkeypatch.setattr(server, "_cache", {server.LEADERBOARD_URL: (time.monotonic(), board)})
+
+
+@pytest.mark.usefixtures("details")
+def test_points_add_up_to_the_score_and_inactive_benchmarks_are_left_out():
+    found = call("get_model_details", {"names": ["claude opus 5.6"]})
+    [model] = found["models"]
+    assert [(b["name"], b["points"]) for b in model["benchmarks"]] == [
+        ("Large", 10.0),
+        ("Small", -2.0),
+    ]
+    assert found["base_score"] + sum(b["points"] for b in model["benchmarks"]) == model["score"]
+    assert (model["input_price_usd"], model["output_price_usd"]) == (4.0, 20.0)
+    assert model["score_without_missing"] is None
+
+
+@pytest.mark.usefixtures("details")
+def test_a_missing_benchmark_is_neutral_and_says_so():
+    [model] = call("get_model_details", {"names": ["Opus 5.5"]})["models"]
+    large = next(b for b in model["benchmarks"] if b["name"] == "Large")
+    assert (large["result"], large["points"]) == (None, 0.0)
+    assert model["score_without_missing"] == 76.0
+    assert model["input_price_usd"] is None
+
+
+@pytest.mark.usefixtures("details")
+def test_part_of_a_name_finds_all_but_never_another_version():
+    both = call("get_model_details", {"names": ["opus", "Claude Opus 5.6"]})
+    assert [m["name"] for m in both["models"]] == ["Claude Opus 5.6", "Claude Opus 5.5"]
+    assert both["available"] == []
+    wrong = call("get_model_details", {"names": ["Opus 5", "Opus 6"]})
+    assert wrong["models"] == []
+    assert wrong["not_found"] == ["Opus 5", "Opus 6"]
+    assert "Claude Opus 5.6" in wrong["available"]
+
+
 def test_names_the_user_says_are_where_the_ai_app_looks():
     async def descriptions() -> dict[str, str]:
         async with Client(server.mcp) as client:
@@ -104,11 +186,11 @@ def test_names_the_user_says_are_where_the_ai_app_looks():
 
     texts = asyncio.run(descriptions())
     names = {
-        "Dombot Index": ("get_model_picks", "list_models"),
+        "Dombot Index": ("get_model_picks", "list_models", "get_model_details"),
         "Agentic AI Trends": ("search_trends", "get_section"),
         "This Week in Agentic AI": ("search_trends", "get_section"),
     }
-    assert len(texts) == 4
+    assert len(texts) == 5
     for name, tools in names.items():
         assert name in (server.mcp.instructions or "")
         assert all(name in texts[tool] for tool in tools)

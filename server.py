@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 LEADERBOARD_URL = "https://ai.dominicreichl.com/models/leaderboard.json"
 SECTIONS_URL = "https://ai.dominicreichl.com/trends/search.json"
 CACHE_SECONDS = 600
+BASE_SCORE, POINTS_PER_Z = 72, 10  # the Dombot Index is 72 + 10 * weighted mean z-score
 READ_ONLY = {"readOnlyHint": True, "openWorldHint": False}
 
 mcp = FastMCP(
@@ -26,9 +27,9 @@ mcp = FastMCP(
     instructions=(
         "Public data from https://ai.dominicreichl.com by Dominic Reichl.\n"
         "1. The Dombot Index: a daily ranking of large language models (LLMs) with recommended "
-        "picks. Use get_model_picks and list_models whenever the user mentions the Dombot Index, "
-        "Dombot, or model picks, and when they ask which LLM to use. Always mention the as_of "
-        "date. Costs are US dollars per benchmark task.\n"
+        "picks. Use get_model_picks, list_models and get_model_details whenever the user "
+        "mentions the Dombot Index, Dombot, or model picks, and when they ask which LLM to use. "
+        "Always mention the as_of date. Costs are US dollars per benchmark task.\n"
         "2. The weekly Agentic AI Trends brief and its podcast, This Week in Agentic AI. Use "
         "search_trends and get_section when the user mentions the brief, the podcast, an episode "
         "or something they heard in it, and for news about AI agents. Give the date of what you "
@@ -50,13 +51,43 @@ class Picks(BaseModel):
     as_of: str
     rules: str
     frontier: Model | None
+    frontier_runner_up: Model | None
     default: Model | None
+    default_runner_up: Model | None
     cheap: Model | None
+    cheap_runner_up: Model | None
 
 
 class Ranking(BaseModel):
     as_of: str
     models: list[Model]
+
+
+class Benchmark(BaseModel):
+    name: str
+    group: str
+    weight: float = Field(description="Share of the Dombot Index, from 0 to 1")
+    result: float | None = Field(description="On the benchmark's own scale. None: not tested yet")
+    points: float = Field(description="What it adds to or takes from the base score")
+
+
+class ModelDetails(Model):
+    lab: str
+    released: str | None
+    input_price_usd: float | None = Field(description="Per million tokens")
+    output_price_usd: float | None = Field(description="Per million tokens")
+    score_without_missing: float | None = Field(
+        description="Provisional models: the score if missing benchmarks are left out, not neutral"
+    )
+    benchmarks: list[Benchmark] = Field(description="Largest effect on the score first")
+
+
+class Details(BaseModel):
+    as_of: str
+    base_score: float = Field(description="Typical top model. Base plus all points is the score")
+    models: list[ModelDetails]
+    not_found: list[str] = Field(description="Names that match no model in the top 15")
+    available: list[str] = Field(description="The valid names, if a name was not found")
 
 
 class Hit(BaseModel):
@@ -145,7 +176,8 @@ def to_model(row: dict[str, Any] | None) -> Model | None:
 
 @mcp.tool(annotations=READ_ONLY)
 async def get_model_picks() -> Picks:
-    """Today's Dombot Index model picks: the best overall (frontier), the default and the cheap one.
+    """Today's Dombot Index model picks: the best overall (frontier), the default and the cheap one,
+    each with its runner-up.
 
     Use this when the user asks for the Dombot Index, Dombot picks or model picks, or which LLM
     to use.
@@ -156,8 +188,11 @@ async def get_model_picks() -> Picks:
         as_of=board["as_of"],
         rules=board["picks_rules"],
         frontier=to_model(picks.get("frontier")),
+        frontier_runner_up=to_model(picks.get("frontier_alt")),
         default=to_model(picks.get("default")),
+        default_runner_up=to_model(picks.get("default_alt")),
         cheap=to_model(picks.get("cheap")),
+        cheap_runner_up=to_model(picks.get("cheap_alt")),
     )
 
 
@@ -193,6 +228,76 @@ def words(text: str) -> list[str]:
         word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
         for word in re.findall(r"\w+", text.casefold())
     ]
+
+
+def name_parts(name: str) -> set[str]:
+    """Version numbers stay whole, so that "Opus 5" does not find "Opus 5.6"."""
+    return set(re.split(r"[\s_-]+", name.casefold().strip()))
+
+
+def find_models(rows: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
+    """The model with exactly this name, or else all whose name has every part of it."""
+    parts = name_parts(name)
+    exact = [row for row in rows if name_parts(row["name"]) == parts]
+    return exact or [row for row in rows if parts <= name_parts(row["name"])]
+
+
+def to_details(row: dict[str, Any], metrics: dict[str, Any]) -> ModelDetails:
+    benchmarks = [
+        Benchmark(
+            name=metric["label"],
+            group=metric["bucket"],
+            weight=round(metric["weight"], 4),
+            result=row["metrics"].get(key),
+            points=round(POINTS_PER_Z * metric["weight"] * (row["z"].get(key) or 0), 2),
+        )
+        for key, metric in metrics.items()
+        if metric["active"]
+    ]
+    input_price, output_price = row.get("price") or (None, None)
+    other_scores = [score for score in row["band"] if score != row["index"]]
+    model = to_model(row)
+    assert model is not None
+    return ModelDetails(
+        **model.model_dump(),
+        lab=row["lab"],
+        released=row.get("released"),
+        input_price_usd=input_price,
+        output_price_usd=output_price,
+        score_without_missing=other_scores[0] if other_scores else None,
+        benchmarks=sorted(benchmarks, key=lambda benchmark: -abs(benchmark.points)),
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def get_model_details(
+    names: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=80)]],
+        Field(min_length=1, max_length=5, description='Such as ["Claude Opus 5.6"]'),
+    ],
+) -> Details:
+    """Why models have their place on the Dombot Index: results, weights and points per benchmark.
+
+    Use this when the user asks why a model ranks where it does, how it does on a benchmark, or
+    what it costs per token. To explain why one model is above another, pass both names and compare
+    their points: the differences add up to the gap in score. Part of a name finds all models that
+    match. Only the top 15 are covered.
+    """
+    board = await load(LEADERBOARD_URL)
+    rows: dict[str, dict[str, Any]] = {}
+    not_found = []
+    for name in names:
+        found = find_models(board["models"], name)
+        rows.update({row["name"]: row for row in found})
+        if not found:
+            not_found.append(name)
+    return Details(
+        as_of=board["as_of"],
+        base_score=BASE_SCORE,
+        models=[to_details(row, board["metrics"]) for row in rows.values()],
+        not_found=not_found,
+        available=[row["name"] for row in board["models"]] if not_found else [],
+    )
 
 
 # Words that say nothing about the topic, in the two languages of the podcast.
