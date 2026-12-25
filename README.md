@@ -22,3 +22,7 @@ Vercel finds `app` in `server.py` by itself. Import the repository; no settings 
 ```bash
 uv run ruff check && uv run ruff format --check && uv run ty check && uv run pytest
 ```
+
+## Licence
+
+[MIT](LICENSE)

@@ -1,0 +1,10 @@
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    # One pull request a week instead of one per library
+    groups:
+      libraries:
+        patterns: ["*"]
