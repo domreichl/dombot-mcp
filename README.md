@@ -7,6 +7,16 @@ A minimal remote MCP server with two read-only tools over the Dombot Index, the 
 
 It has no sign-in, because all its data is already public.
 
+## Use it
+
+Add this address as a custom connector in Claude, or in any other app that supports remote MCP servers:
+
+```
+https://mcp.dominicreichl.com/mcp
+```
+
+Setup steps: https://ai.dominicreichl.com/mcp/
+
 ## Run locally
 
 ```bash
