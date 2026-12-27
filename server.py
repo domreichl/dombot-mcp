@@ -1,7 +1,8 @@
 """Minimal MCP server for the public data of https://ai.dominicreichl.com.
 
 It answers questions about the Dombot Index (an LLM leaderboard), the weekly Agentic AI Trends
-briefs and the scripts of the podcast This Week in Agentic AI. It only reads two public JSON files.
+briefs, the scripts of the podcast This Week in Agentic AI and the guides to building with AI. It
+only reads three public JSON files.
 """
 
 import math
@@ -18,6 +19,7 @@ from pydantic import BaseModel, Field
 
 LEADERBOARD_URL = "https://ai.dominicreichl.com/models/leaderboard.json"
 SECTIONS_URL = "https://ai.dominicreichl.com/trends/search.json"
+GUIDES_URL = "https://ai.dominicreichl.com/guides/guides.json"
 CACHE_SECONDS = 600
 BASE_SCORE, POINTS_PER_Z = 72, 10  # the Dombot Index is 72 + 10 * weighted mean z-score
 READ_ONLY = {"readOnlyHint": True, "openWorldHint": False}
@@ -33,7 +35,10 @@ mcp = FastMCP(
         "2. The weekly Agentic AI Trends brief and its podcast, This Week in Agentic AI. Use "
         "search_trends and get_section when the user mentions the brief, the podcast, an episode "
         "or something they heard in it, and for news about AI agents. Give the date of what you "
-        "quote and link its sources."
+        "quote and link its sources.\n"
+        "3. The Guides to building with AI: lasting advice, not news. Use get_guide when the user "
+        "mentions a guide, and when they decide whether to build an agent, how AI should find "
+        "their documents and data, what an agent may do without approval, or how to test one."
     ),
 )
 
@@ -142,6 +147,56 @@ class SectionWithBrief(Section):
         default=None,
         description="Podcast only: the brief entry behind the story, with details and sources",
     )
+
+
+class GuideEntry(BaseModel):
+    slug: str = Field(description="Pass this to get_guide to read the guide")
+    title: str
+    description: str
+
+
+class Question(BaseModel):
+    about: str = Field(description="The option or addition that a yes selects")
+    kind: Literal["option", "addition"]
+    question: str
+    help: str
+    only_after: list[str] = Field(description="Ask only if one of these options won. Empty: always")
+
+
+class Choice(BaseModel):
+    name: str
+    summary: str
+    goes_with: str
+    first_step: str
+    details: str = Field(description="When to use and avoid it, how it goes wrong, an example")
+
+
+class Case(BaseModel):
+    situation: str
+    answer: str
+    why: str
+
+
+class Examples(BaseModel):
+    title: str
+    cases: list[Case]
+
+
+class Guide(GuideEntry):
+    url: str
+    checked: str = Field(description="When the advice and its sources were last checked")
+    principle: str
+    questions: list[Question] = Field(description="In the order in which to ask them")
+    fallback: str = Field(description="The option that is left when every option got a no")
+    options: list[Choice] = Field(description="The user needs one of these")
+    additions: list[Choice] = Field(description="Any number of these can come on top")
+    examples: Examples
+    more: str = Field(description="Common mix-ups, an example, the sources and the limits")
+
+
+class Guides(BaseModel):
+    guide: Guide | None = Field(default=None, description="The guide you asked for")
+    available: list[GuideEntry] = Field(description="All guides")
 
 
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -403,6 +458,32 @@ async def get_section(
     return SectionWithBrief.model_validate(
         {**section, "brief": sections.get(section.get("related", ""))}
     )
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def get_guide(
+    slug: Annotated[
+        str, Field(description='Such as "what-to-build". Leave empty to list all.', max_length=80)
+    ] = "",
+) -> Guides:
+    """Read one of the Guides to building with AI by Dominic Reichl, or list them all.
+
+    Use this when the user mentions a guide, or has to decide: do I need an agent, a workflow or
+    plain code (what-to-build)? How should AI find my documents and data (knowledge-retrieval)?
+    What may an agent do without approval (agent-permissions)? How do I test an agent
+    (agent-testing)? There may be newer guides: leave the slug empty to see them.
+
+    To help the user decide, ask the questions one at a time and in order, and skip those the user
+    has already answered. The first yes to a question of the kind "option" selects that option, so
+    skip the other options. A yes to an "addition" adds it on top. Then give the result, the first
+    steps and the link. It is the author's judgement, so say where it does not fit the user's case.
+    """
+    guides = (await load(GUIDES_URL))["guides"]
+    found = next((guide for guide in guides if guide["slug"] == slug.strip().lower()), None)
+    if slug.strip() and found is None:
+        names = ", ".join(guide["slug"] for guide in guides)
+        raise ToolError(f"There is no guide with this slug. These exist: {names}.")
+    return Guides.model_validate({"guide": found, "available": guides})
 
 
 # Entry point for Vercel. FastMCP's hostname check protects private local servers. This one is

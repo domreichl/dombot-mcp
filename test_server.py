@@ -189,8 +189,9 @@ def test_names_the_user_says_are_where_the_ai_app_looks():
         "Dombot Index": ("get_model_picks", "list_models", "get_model_details"),
         "Agentic AI Trends": ("search_trends", "get_section"),
         "This Week in Agentic AI": ("search_trends", "get_section"),
+        "Guides to building with AI": ("get_guide",),
     }
-    assert len(texts) == 5
+    assert len(texts) == 6
     for name, tools in names.items():
         assert name in (server.mcp.instructions or "")
         assert all(name in texts[tool] for tool in tools)
@@ -257,3 +258,55 @@ def test_unreachable_source_gives_a_clear_error(monkeypatch: pytest.MonkeyPatch)
     with pytest.raises(ToolError, match="cannot be reached") as error:
         call("get_model_picks")
     assert "secret detail" not in str(error.value)
+
+
+def choice(name: str) -> dict:
+    texts = dict.fromkeys(("summary", "goes_with", "first_step", "details"), "Text.")
+    return {"name": name, **texts}
+
+
+GUIDE = {
+    "slug": "what-to-build",
+    "title": "What should I build?",
+    "description": "A map.",
+    "url": "https://example.com/",
+    "checked": "2026-01-10",
+    "principle": "Keep it simple.",
+    "questions": [
+        {"about": "Code", "kind": "option", "question": "Rules?", "help": "", "only_after": []},
+        {
+            "about": "Skill",
+            "kind": "addition",
+            "question": "?",
+            "help": "",
+            "only_after": ["Agent"],
+        },
+    ],
+    "fallback": "Agent",
+    "options": [choice("Code"), choice("Agent")],
+    "additions": [choice("Skill")],
+    "examples": {"title": "Mail", "cases": [{"situation": "A", "answer": "Code", "why": "B"}]},
+    "more": "## Sources",
+}
+
+
+@pytest.fixture
+def guides(monkeypatch: pytest.MonkeyPatch) -> None:
+    data = {"as_of": "2026-01-10", "guides": [GUIDE]}
+    monkeypatch.setattr(server, "_cache", {server.GUIDES_URL: (time.monotonic(), data)})
+
+
+@pytest.mark.usefixtures("guides")
+def test_a_guide_comes_whole_and_without_a_slug_only_the_list():
+    assert call("get_guide", {"slug": " What-to-build "})["guide"] == GUIDE
+    everything = call("get_guide")
+    assert everything["guide"] is None
+    assert everything["available"] == [
+        {key: GUIDE[key] for key in ("slug", "title", "description")}
+    ]
+
+
+@pytest.mark.usefixtures("guides")
+def test_an_unknown_guide_names_the_existing_ones():
+    with pytest.raises(ToolError, match="what-to-build"):
+        call("get_guide", {"slug": "cooking"})
