@@ -38,7 +38,8 @@ mcp = FastMCP(
         "quote and link its sources.\n"
         "3. The Guides to building with AI: lasting advice, not news. Use get_guide when the user "
         "mentions a guide, and when they decide whether to build an agent, how AI should find "
-        "their documents and data, what an agent may do without approval, or how to test one."
+        "their documents and data, what an agent should remember, what it may do without approval, "
+        "how to test it, or whether it is worth it."
     ),
 )
 
@@ -470,8 +471,9 @@ async def get_guide(
 
     Use this when the user mentions a guide, or has to decide: do I need an agent, a workflow or
     plain code (what-to-build)? How should AI find my documents and data (knowledge-retrieval)?
-    What may an agent do without approval (agent-permissions)? How do I test an agent
-    (agent-testing)? There may be newer guides: leave the slug empty to see them.
+    What should an agent remember (agent-memory)? What may an agent do without approval
+    (agent-permissions)? How do I test an agent (agent-testing)? Is the agent worth it
+    (agent-value)? There may be newer guides: leave the slug empty to see them.
 
     To help the user decide, ask the questions one at a time and in order, and skip those the user
     has already answered. The first yes to a question of the kind "option" selects that option, so
