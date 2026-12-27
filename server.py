@@ -37,10 +37,9 @@ mcp = FastMCP(
         "or something they heard in it, and for news about AI agents. Give the date of what you "
         "quote and link its sources.\n"
         "3. The Guides to building with AI: lasting advice, not news. Use get_guide when the user "
-        "mentions a guide, and when they decide whether to build an agent, which agentic pattern "
-        "fits, how AI should find their documents and data, what an agent should remember, what it "
-        "may do without approval, how to test it, how to get better results, or whether it is "
-        "worth it."
+        "mentions a guide, and when they decide whether to build an agent, how AI "
+        "should find their documents and data, what an agent should remember, what it may do "
+        "without approval, how to test it, how to get better results, or whether it is worth it."
     ),
 )
 
@@ -471,12 +470,11 @@ async def get_guide(
     """Read one of the Guides to building with AI by Dominic Reichl, or list them all.
 
     Use this when the user mentions a guide, or has to decide: do I need an agent, a workflow or
-    plain code (what-to-build)? Which pattern fits, such as routing or an orchestrator
-    (agent-patterns)? How should AI find my documents and data (knowledge-retrieval)? What should
-    an agent remember (agent-memory)? What may an agent do without approval (agent-permissions)?
-    How do I test an agent (agent-testing)? The results are bad, what should I change
-    (better-results)? Is the agent worth it (agent-value)? There may be newer guides: leave the
-    slug empty to see them.
+    plain code (what-to-build)? How should AI find my documents and data (knowledge-retrieval)?
+    What should an agent remember (agent-memory)? What may an agent do without approval
+    (agent-permissions)? How do I test an agent (agent-testing)? The results are bad, what should
+    I change (better-results)? Is the agent worth it (agent-value)? There may be newer guides:
+    leave the slug empty to see them.
 
     To help the user decide, ask the questions one at a time and in order, and skip those the user
     has already answered. The first yes to a question of the kind "option" selects that option, so
