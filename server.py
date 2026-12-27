@@ -362,6 +362,7 @@ async def search_trends(
     Without a query it lists the newest briefs and episodes: use that for "the latest episode".
     The hits are only snippets, so read the best ones with get_section before you answer. It
     matches words, not meaning: if nothing fits, try other words. German episodes are in German.
+    For past weekly steps and whether they held up, read "brief/past-steps" with get_section.
     """
     data = await load(SECTIONS_URL)
     sections = [
